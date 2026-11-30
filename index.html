@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#131d23">
+  <meta name="description" content="Интерактивная карта Леониды в GTA 6. Ищите машины, сейфы, оружие и коллекционные карточки.">
+  <title>Карта GTA 6 | Леонида</title>
+  <link rel="stylesheet" href="./style.css">
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <script type="module" src="./app.mjs"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="identity">
+      <div class="brand-icon" aria-hidden="true">✳</div>
+      <div><p class="eyebrow">КАРТА GTA 6</p><h1>Леонида</h1></div>
+    </div>
+    <div class="top-right"><span id="summary" class="summary"></span></div>
+  </header>
+
+  <main class="workspace">
+    <section class="map" id="map" aria-label="Интерактивная карта">
+      <canvas id="terrain" aria-hidden="true"></canvas>
+      <div id="markers" class="markers"></div>
+      <div class="map-note"><span aria-hidden="true">✧</span> <span id="map-status"></span></div>
+      <div class="map-controls" aria-label="Управление картой">
+        <button id="zoom-in" type="button" title="Приблизить" aria-label="Приблизить">+</button>
+        <button id="zoom-out" type="button" title="Отдалить" aria-label="Отдалить">−</button>
+        <button id="map-home" type="button" title="Обзор карты" aria-label="Обзор карты">⌾</button>
+      </div>
+      <div class="compass" aria-hidden="true"><b>С</b><span>▲</span></div>
+      <div class="credits">Данные и карта <a href="https://github.com/fbritoferreira/gta6" target="_blank" rel="noopener">Open GTA 6 Map</a> · <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a> · адаптация</div>
+      <div id="placement" class="placement" hidden><span>Коснитесь карты, чтобы поставить метку</span><button id="cancel-placement" type="button">Отмена</button></div>
+    </section>
+
+    <div class="dock">
+      <div id="selection-bar" class="selection-bar" hidden>
+        <span id="selection-label"></span>
+        <button id="show-list" type="button">Список</button>
+        <button id="clear-selection" type="button" aria-label="Сбросить подборку">×</button>
+      </div>
+      <div class="search-row">
+        <label class="search"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="Машина, сейф или район" aria-label="Найти место"></label>
+        <button id="toggle-filters" class="dock-button" type="button" title="Фильтры" aria-label="Фильтры" aria-controls="panel" aria-expanded="false">☷</button>
+        <button id="add-marker" class="add" type="button" title="Поставить свою метку" aria-label="Поставить свою метку">+</button>
+      </div>
+    </div>
+    <aside class="panel drawer" id="panel" aria-label="Места и фильтры" hidden>
+      <div class="drawer-heading"><h2 id="drawer-title">Поиск</h2><button id="close-drawer" class="dock-button" type="button" aria-label="Закрыть панель">×</button></div>
+      <div id="filter-content" class="filter-content" hidden>
+        <div class="filter-tools"><button id="select-all" class="secondary" type="button">Все категории</button><label class="progress-filter"><input id="hide-found" type="checkbox"> Скрыть найденные</label></div>
+        <div id="categories" class="categories" aria-label="Категории"></div>
+      </div>
+      <div id="search-content" class="search-content">
+        <div id="suggestions" class="suggestions"></div>
+        <div id="search-actions" class="search-actions">
+          <select id="type-filter" aria-label="Тип места"></select>
+          <button id="show-on-map" class="primary" type="button">Показать на карте</button>
+        </div>
+        <div id="results" class="results"></div>
+      </div>
+    </aside>
+  </main>
+
+  <dialog id="detail" aria-labelledby="detail-title">
+    <div id="detail-body"></div>
+  </dialog>
+  <dialog id="note-dialog" aria-labelledby="note-title">
+    <form id="note-form" class="dialog-content">
+      <button type="button" class="close" data-close="note-dialog" aria-label="Закрыть">×</button>
+      <h2 id="note-title">Личная заметка</h2>
+      <label class="field">Видна только вам<textarea name="note" maxlength="600" rows="5"></textarea></label>
+      <button type="submit" class="primary wide">Сохранить</button>
+    </form>
+  </dialog>
+  <dialog id="marker-dialog" aria-labelledby="marker-title">
+    <form id="marker-form" class="dialog-content">
+      <button type="button" class="close" data-close="marker-dialog" aria-label="Закрыть">×</button>
+      <p class="eyebrow">МОИ МЕСТА</p>
+      <h2 id="marker-title">Новая метка</h2>
+      <label class="field">Название<input name="title" maxlength="48" placeholder="Например, тайник у моста" required></label>
+      <label class="field">Заметка<textarea name="note" maxlength="96" rows="3" placeholder="Что здесь находится?"></textarea></label>
+      <label class="field">Цвет<select name="color"><option value="mint">Мятный</option><option value="gold">Янтарный</option><option value="pink">Коралловый</option><option value="blue">Голубой</option></select></label>
+      <button type="submit" class="primary wide">Сохранить метку</button>
+    </form>
+  </dialog>
+  <dialog id="share-dialog" aria-labelledby="share-title">
+    <div class="dialog-content">
+      <button type="button" class="close" data-close="share-dialog" aria-label="Закрыть">×</button>
+      <p class="eyebrow">ТОЧКА НА КАРТЕ</p>
+      <h2 id="share-title">Поделиться местом</h2>
+      <label class="field">Ссылка на место<input id="share-url" readonly></label>
+      <div class="actions"><button id="copy-link" class="primary" type="button">Копировать</button><a id="send-link" class="secondary" target="_blank" rel="noopener">В Telegram</a></div>
+    </div>
+  </dialog>
+  <div id="toast" class="toast" role="status" hidden></div>
+</body>
+</html>
