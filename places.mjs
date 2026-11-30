@@ -43,12 +43,42 @@ Object.assign(types, {
   'vehicle-request': { label: 'Машины для заданий', category: 'vehicle' },
 });
 
+const groupDetails = {
+  meteorite: ['Метеориты', '☄'],
+  treasure: ['Сокровища', '◆'],
+  shipwreck: ['Затонувшие корабли', '⚓'],
+  flamingo: ['Фламинго', '🦩'],
+  underwater: ['Подводные находки', '◈'],
+  streetart: ['Стрит-арт Ahol', '🎨'],
+  noflusher: ['Граффити NoFlusher', '✎'],
+  mural: ['Муралы 1010', '▧'],
+  watch: ['Часы', '◷'],
+  package: ['Тайники', '▣'],
+  loot: ['Жёлтые ящики', '◩'],
+  scoop: ['Контейнеры SCOOP', '▰'],
+  easter: ['Пасхалки', '✦'],
+  bottle: ['Послания в бутылках', '♧'],
+  playlist: ['Плейлисты', '♫'],
+};
+const groupByFact = {
+  'Yellow Loot Box': 'loot', 'Scoop Container': 'scoop', 'Easter Egg': 'easter',
+  'Luxury Watch': 'watch', 'Waink Noflusher': 'noflusher',
+};
+
 export const places = records.map(([id, kind, x, y, title, region, description, fact, sources]) => {
   const facet = kind === 'vehicle' ? vehicleTypes[fact] || kind : kind;
   const type = types[facet];
   const category = type?.category || 'other';
-  const keywords = [title, region, description, fact, type?.label, type?.english, categories[category].keywords]
-    .join(' ').toLocaleLowerCase('ru').replaceAll('ё', 'е');
-  return { id, facet, category, x, y, title, region, description, fact, sources, keywords };
+  const byKind = kind === 'package' && /shipwreck/i.test(title) ? 'shipwreck' : Object.hasOwn(groupDetails, kind) ? kind : '';
+  const collection = Object.hasOwn(groupByFact, fact) ? groupByFact[fact] : byKind;
+  const searchTitle = title.toLowerCase().replaceAll('ё', 'е');
+  const keywords = [searchTitle, region, description, fact, type?.label, type?.english, groupDetails[collection]?.[0], categories[category].keywords]
+    .join(' ').toLowerCase().replaceAll('ё', 'е');
+  return { id, facet, category, collection, x, y, title, region, description, fact, sources, keywords, searchTitle };
 });
 export const placesById = new Map(places.map((place) => [place.id, place]));
+const counts = new Map();
+for (const { collection } of places) {
+  if (collection) counts.set(collection, (counts.get(collection) || 0) + 1);
+}
+export const collections = new Map(Object.entries(groupDetails).filter(([id]) => counts.has(id)).map(([id, [label, icon]]) => [id, { label, icon, total: counts.get(id) }]));

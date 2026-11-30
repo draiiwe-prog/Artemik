@@ -6,9 +6,10 @@
   <meta name="theme-color" content="#131d23">
   <meta name="description" content="Интерактивная карта Леониды в GTA 6. Ищите машины, сейфы, оружие и коллекционные карточки.">
   <title>Карта GTA 6 | Леонида</title>
-  <link rel="stylesheet" href="./style.css">
-  <script src="https://telegram.org/js/telegram-web-app.js"></script>
-  <script type="module" src="./app.mjs"></script>
+  <link rel="stylesheet" href="./style.css?v=2">
+  <script defer src="https://telegram.org/js/telegram-web-app.js"></script>
+  <link rel="modulepreload" href="./catalog.mjs">
+  <script type="module" src="./app.mjs?v=2"></script>
 </head>
 <body>
   <header class="topbar">
@@ -16,12 +17,14 @@
       <div class="brand-icon" aria-hidden="true">✳</div>
       <div><p class="eyebrow">КАРТА GTA 6</p><h1>Леонида</h1></div>
     </div>
-    <div class="top-right"><span id="summary" class="summary"></span></div>
+    <div class="top-right"><span id="summary" class="summary"></span><button id="open-plus" class="plus-trigger" type="button">✦ Карта+</button></div>
   </header>
 
   <main class="workspace">
     <section class="map" id="map" aria-label="Интерактивная карта">
-      <canvas id="terrain" aria-hidden="true"></canvas>
+      <img id="terrain-overview" class="terrain-overview" src="./leonida.webp" alt="" aria-hidden="true" fetchpriority="high">
+      <div id="terrain-tiles" class="terrain-tiles" aria-hidden="true"></div>
+      <div id="terrain" aria-hidden="true"></div>
       <div id="markers" class="markers"></div>
       <div class="map-note"><span aria-hidden="true">✧</span> <span id="map-status"></span></div>
       <div class="map-controls" aria-label="Управление картой">
@@ -63,6 +66,16 @@
     </aside>
   </main>
 
+  <dialog id="map-plus" aria-labelledby="plus-title">
+    <div class="dialog-content plus-content">
+      <button type="button" class="close" data-close="map-plus" aria-label="Закрыть">×</button>
+      <p class="eyebrow">КОЛЛЕКЦИИ ЛЕОНИДЫ</p>
+      <h2 id="plus-title">Карта+</h2>
+      <p id="plus-summary" class="plus-summary"></p>
+      <button id="plus-show-all" class="primary plus-all" type="button">Все коллекции на карте</button>
+      <div id="plus-collections" class="plus-grid" aria-label="Список коллекций"></div>
+    </div>
+  </dialog>
   <dialog id="detail" aria-labelledby="detail-title">
     <div id="detail-body"></div>
   </dialog>

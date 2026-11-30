@@ -1,5 +1,5 @@
-import { categories, markerColors, places, placesById, types } from './places.mjs';
-import { HEIGHT, WIDTH, MAP_SOURCE, paintAtlas, drawTiles } from './map.mjs';
+import { categories, collections, markerColors, places, placesById, types } from './places.mjs?v=2';
+import { HEIGHT, WIDTH, MAP_SOURCE, terrainRenderer } from './map.mjs?v=2';
 import { botUsername } from './config.mjs';
 
 const byId = (id) => document.getElementById(id);
@@ -11,14 +11,15 @@ if (tg?.initData) {
 }
 
 const map = byId('map');
-const canvas = byId('terrain');
-const ctx = canvas.getContext('2d');
-const art = paintAtlas(() => draw(false));
+const terrain = byId('terrain');
+const art = byId('terrain-overview');
+const drawTerrain = terrainRenderer(art, byId('terrain-tiles'));
 const markerLayer = byId('markers');
 const search = byId('search');
 const detail = byId('detail');
 const noteDialog = byId('note-dialog');
 const noteForm = byId('note-form');
+const plusDialog = byId('map-plus');
 const markerDialog = byId('marker-dialog');
 const markerForm = byId('marker-form');
 const shareDialog = byId('share-dialog');
@@ -28,11 +29,15 @@ const storagePrefix = 'leonida-atlas-1';
 const storageKey = `${storagePrefix}:${tg?.initDataUnsafe?.user?.id ?? 'browser'}`;
 const changed = new Set();
 const entries = readLocal();
+const categoryTotals = new Map();
+for (const { category } of places) categoryTotals.set(category, (categoryTotals.get(category) ?? 0) + 1);
+const collectionTotal = [...collections.values()].reduce((total, group) => total + group.total, 0);
 
 const overview = { x: 413, y: 500, zoom: 1 };
-const view = { width: 1, height: 1, ratio: 1, scale: 1, ...overview };
+const view = { width: 1, height: 1, scale: 1, ...overview };
 let activeCategories = new Set(Object.keys(categories));
 let typeFilter = '';
+let collectionFilter = '';
 let drawer = null;
 let resultLimit = 60;
 let clusterOnly = null;
@@ -42,6 +47,12 @@ let visible = [];
 let placing = false;
 let draft = null;
 let toastTimer;
+let searchTimer;
+let mapBounds;
+let frameRequest = 0;
+let pinIndex;
+const drawnPins = new Map();
+let progress;
 
 function readLocal() {
   try {
@@ -62,6 +73,8 @@ function saveLocal() {
 function saveEntry(key, value) {
   changed.add(key);
   entries.set(key, value);
+  progress = undefined;
+  pinIndex = undefined;
   saveLocal();
   if (!cloud) return;
   const done = (err) => {
@@ -84,6 +97,8 @@ function loadCloud() {
           if (changed.has(localKey)) continue;
           try { entries.set(localKey, JSON.parse(raw)); } catch { /* ignore invalid entry */ }
         }
+        progress = undefined;
+        pinIndex = undefined;
         saveLocal();
         render();
         if (detail.open && selected) renderDetail(selected);
@@ -98,6 +113,27 @@ function isFound(place) {
 
 function personalPlaces() {
   return [...entries.values()].filter((value) => value?.category === 'personal');
+}
+
+function currentProgress() {
+  if (progress) return progress;
+  const categories = new Map();
+  const groups = new Map();
+  let total = 0;
+  let collected = 0;
+  for (const [key, value] of entries) {
+    if (value !== true || !key.startsWith('found_')) continue;
+    const place = placesById.get(key.slice(6));
+    if (!place) continue;
+    total++;
+    categories.set(place.category, (categories.get(place.category) ?? 0) + 1);
+    if (place.collection) {
+      collected++;
+      groups.set(place.collection, (groups.get(place.collection) ?? 0) + 1);
+    }
+  }
+  progress = { total, collected, categories, groups };
+  return progress;
 }
 
 function message(text) {
@@ -131,13 +167,15 @@ function colorFor(place) {
 }
 
 function normalize(value = '') {
-  return value.trim().toLocaleLowerCase('ru').replaceAll('ё', 'е');
+  return value.trim().toLowerCase().replaceAll('ё', 'е');
 }
 
-function matches(place, words) {
+function matches(place, words, hideFound) {
   if (!activeCategories.has(place.category)) return false;
   if (typeFilter && place.facet !== typeFilter) return false;
-  if (byId('hide-found').checked && isFound(place)) return false;
+  if (collectionFilter && (!place.collection || (collectionFilter !== 'all' && place.collection !== collectionFilter))) return false;
+  if (hideFound && isFound(place)) return false;
+  if (!words.length) return true;
   const text = place.keywords ?? normalize([place.title, place.region, place.description].join(' '));
   return words.every((word) => text.includes(word));
 }
@@ -154,19 +192,21 @@ function showDrawer(next) {
     setPlacement(false);
     if (detail.open) detail.close();
   }
+  if (next === 'search') render();
   updateBackButton();
 }
 
 function setCategories(ids) {
   activeCategories = new Set(ids);
   typeFilter = '';
+  collectionFilter = '';
   renderTypes();
   resetResults();
 }
 
 function updateBackButton() {
   if (!tg?.initData || !tg.isVersionAtLeast('6.1')) return;
-  if (drawer || detail.open || placing) tg.BackButton.show(); else tg.BackButton.hide();
+  if (drawer || detail.open || plusDialog.open || placing) tg.BackButton.show(); else tg.BackButton.hide();
 }
 
 const categoryButtons = new Map();
@@ -207,6 +247,8 @@ function renderTypes() {
   typeSelect.value = typeFilter;
 }
 function resetResults() {
+  clearTimeout(searchTimer);
+  searchTimer = undefined;
   resultLimit = 60;
   clusterOnly = null;
   byId('results').scrollTop = 0;
@@ -218,50 +260,97 @@ typeSelect.addEventListener('change', () => {
 });
 renderTypes();
 
+function renderPlus() {
+  const stats = currentProgress();
+  byId('plus-summary').textContent = `Собрано ${stats.collected.toLocaleString('ru')} из ${collectionTotal.toLocaleString('ru')} находок`;
+  const grid = document.createDocumentFragment();
+  for (const [id, group] of collections) {
+    const card = button('plus-card', null, () => showCollection(id));
+    const icon = element('span', '', group.icon);
+    icon.setAttribute('aria-hidden', 'true');
+    const info = element('span');
+    const count = stats.groups.get(id) ?? 0;
+    info.append(element('strong', '', `${count} / ${group.total}`), element('small', '', group.label));
+    card.append(icon, info);
+    grid.append(card);
+  }
+  byId('plus-collections').replaceChildren(grid);
+}
+
+function showCollection(id) {
+  plusDialog.close();
+  search.value = '';
+  activeCategories = new Set(Object.keys(categories));
+  collectionFilter = id;
+  typeFilter = '';
+  renderTypes();
+  resetResults();
+  showSelection();
+}
+
+byId('open-plus').addEventListener('click', () => {
+  showDrawer(null);
+  search.blur();
+  if (detail.open) detail.close();
+  setPlacement(false);
+  renderPlus();
+  plusDialog.showModal();
+  updateBackButton();
+});
+byId('plus-show-all').addEventListener('click', () => showCollection('all'));
+plusDialog.addEventListener('close', updateBackButton);
+
 function render() {
   const results = byId('results');
-  const words = normalize(search.value).split(/\s+/).filter(Boolean);
-  const all = [...(shared ? [shared] : []), ...personalPlaces(), ...places];
-  const totals = new Map();
-  const foundTotals = new Map();
-  let foundCount = 0;
-  for (const place of all) {
-    totals.set(place.category, (totals.get(place.category) ?? 0) + 1);
-    if (isFound(place)) {
-      foundTotals.set(place.category, (foundTotals.get(place.category) ?? 0) + 1);
-      foundCount++;
-    }
-  }
+  const query = normalize(search.value);
+  const words = query ? query.split(/\s+/) : [];
+  const personal = personalPlaces();
+  if (shared) personal.unshift(shared);
+  const all = personal.length ? [...personal, ...places] : places;
+  const stats = currentProgress();
   for (const [id, { toggle, count }] of categoryButtons) {
-    const total = totals.get(id) ?? 0;
-    const found = foundTotals.get(id) ?? 0;
+    const total = id === 'personal' ? personal.length : categoryTotals.get(id) ?? 0;
+    const found = stats.categories.get(id) ?? 0;
+    const counter = found ? `${found} / ${total}` : String(total);
     toggle.checked = activeCategories.has(id);
-    count.textContent = found ? `${found} / ${total}` : total;
+    if (count.textContent !== counter) count.textContent = counter;
   }
   byId('select-all').textContent = activeCategories.size === categoryButtons.size ? 'Снять все' : 'Отметить все';
-  visible = all.filter((place) => matches(place, words));
-  if (words.length) {
-    const query = words.join(' ');
-    const rank = (place) => normalize(place.title).includes(query);
-    visible.sort((a, b) => Number(rank(b)) - Number(rank(a)));
+  const hideFound = byId('hide-found').checked;
+  const narrowed = Boolean(words.length || typeFilter || collectionFilter || activeCategories.size !== categoryButtons.size || hideFound || clusterOnly);
+  if (!narrowed) {
+    visible = all;
+  } else {
+    const byTitle = [];
+    const rest = [];
+    const phrase = words.join(' ');
+    for (const place of all) {
+      if (!matches(place, words, hideFound)) continue;
+      const inTitle = phrase && (place.searchTitle ?? normalize(place.title)).includes(phrase);
+      (inTitle ? byTitle : rest).push(place);
+    }
+    visible = byTitle.length ? byTitle.concat(rest) : rest;
   }
   const listed = clusterOnly ? visible.filter((place) => clusterOnly.has(place.id)) : visible;
-  byId('summary').textContent = `Найдено ${foundCount}/${places.length}`;
+  byId('summary').textContent = `Найдено ${stats.total}/${places.length}`;
   byId('map-status').textContent = `На карте: ${visible.length}`;
-  const narrowed = Boolean(words.length || typeFilter || activeCategories.size !== categoryButtons.size || byId('hide-found').checked || clusterOnly);
   byId('selection-bar').hidden = !narrowed;
   const singleCategory = activeCategories.size === 1 ? categories[activeCategories.values().next().value].label : 'Подборка';
-  const listLabel = words.length ? `«${search.value.trim()}»` : typeFilter ? types[typeFilter].label : singleCategory;
+  const collectionLabel = collectionFilter === 'all' ? 'Карта+' : collections.get(collectionFilter)?.label;
+  const listLabel = words.length ? `«${search.value.trim()}»` : typeFilter ? types[typeFilter].label : collectionLabel || singleCategory;
   byId('selection-label').textContent = `${listLabel} · ${listed.length}`;
   byId('suggestions').hidden = narrowed;
   byId('show-on-map').disabled = !listed.length;
+  if (plusDialog.open) renderPlus();
+  draw();
+  if (drawer !== 'search') return;
   const scroll = results.scrollTop;
-  results.replaceChildren();
-  if (clusterOnly) results.append(button('secondary clear-cluster', 'Показать все результаты', resetResults));
+  const items = document.createDocumentFragment();
+  if (clusterOnly) items.append(button('secondary clear-cluster', 'Показать все результаты', resetResults));
 
   if (!visible.length) {
     const text = singleCategory === categories.personal.label && !search.value ? 'Ваши метки появятся здесь. Нажмите «+», чтобы добавить первую.' : 'Места не найдены. Попробуйте изменить поиск или фильтры.';
-    results.append(element('p', 'empty', text));
+    items.append(element('p', 'empty', text));
   }
 
   if (words.length && !typeFilter && !clusterOnly) {
@@ -277,7 +366,7 @@ function render() {
         resetResults();
       });
       group.append(element('strong', '', types[id].label), element('span', '', count));
-      results.append(group);
+      items.append(group);
     }
   }
 
@@ -291,25 +380,22 @@ function render() {
     const subtitle = [types[place.facet]?.label, place.region].filter(Boolean).join(' · ');
     lines.append(element('strong', '', place.title), element('small', '', subtitle || categories[place.category].label));
     row.append(icon, lines, element('span', found ? 'arrow found-arrow' : 'arrow', found ? '✓' : '›'));
-    results.append(row);
+    items.append(row);
   }
   if (listed.length > resultLimit) {
-    results.append(button('secondary more', `Показать ещё · ${listed.length - resultLimit}`, () => {
+    items.append(button('secondary more', `Показать ещё · ${listed.length - resultLimit}`, () => {
       resultLimit += 60;
       render();
     }));
   }
+  results.replaceChildren(items);
   results.scrollTop = scroll;
-  draw();
 }
 
 function resize() {
-  const bounds = map.getBoundingClientRect();
-  view.width = Math.max(1, bounds.width);
-  view.height = Math.max(1, bounds.height);
-  view.ratio = Math.min(window.devicePixelRatio || 1, 2);
-  canvas.width = Math.round(view.width * view.ratio);
-  canvas.height = Math.round(view.height * view.ratio);
+  mapBounds = map.getBoundingClientRect();
+  view.width = Math.max(1, mapBounds.width);
+  view.height = Math.max(1, mapBounds.height);
   updateScale();
   draw();
 }
@@ -332,67 +418,121 @@ function world(x, y) {
   };
 }
 
-function draw(redrawPins = true) {
-  const origin = position(0, 0);
-  ctx.setTransform(view.ratio, 0, 0, view.ratio, 0, 0);
-  ctx.fillStyle = '#2d6975';
-  ctx.fillRect(0, 0, view.width, view.height);
-  if (art.naturalWidth) ctx.drawImage(art, origin.x, origin.y, WIDTH * view.scale, HEIGHT * view.scale);
-  drawTiles(ctx, view, origin);
-  if (redrawPins) drawPins();
+function draw() {
+  if (frameRequest) return;
+  frameRequest = requestAnimationFrame(() => {
+    frameRequest = 0;
+    if (view.width < 2 || view.height < 2) return;
+    const origin = position(0, 0);
+    drawTerrain(view, origin);
+    drawPins(origin);
+  });
 }
 
-function drawPins() {
-  if (view.width < 2) return;
+function indexPins(step) {
+  const selectedId = selected?.id;
+  if (pinIndex?.places !== visible || pinIndex.selectedId !== selectedId) {
+    pinIndex = { places: visible, selectedId, levels: new Map() };
+  }
+  const ready = pinIndex.levels.get(step);
+  if (ready) return ready;
   const cells = new Map();
-  const gap = view.width < 650 ? (view.zoom < 1.6 ? 56 : 43) : (view.zoom < 1.6 ? 66 : 52);
+  const individual = new Map();
   for (const place of visible) {
-    const point = position(place.x, place.y);
-    if (point.x < -16 || point.x > view.width + 16 || point.y < -16 || point.y > view.height + 16) continue;
-    const key = selected?.id === place.id || place.category === 'personal'
-      ? place.id : Math.floor(point.x / gap) + ':' + Math.floor(point.y / gap);
+    if (place.id === selectedId || place.category === 'personal') {
+      individual.set(place.id, { members: [place], x: place.x, y: place.y });
+      continue;
+    }
+    const key = Math.floor(place.x / step) + ':' + Math.floor(place.y / step);
     const cell = cells.get(key);
     if (cell) {
       cell.members.push(place);
-      cell.x += point.x;
-      cell.y += point.y;
+      cell.x += place.x;
+      cell.y += place.y;
     } else {
-      cells.set(key, { members: [place], ...point });
+      cells.set(key, { members: [place], x: place.x, y: place.y });
     }
   }
-  const fragment = document.createDocumentFragment();
-  for (const { members, x, y } of cells.values()) {
-    const count = members.length;
-    const [place] = members;
-    const isCluster = count > 1;
-    const title = isCluster ? `${count} мест рядом` : place.title;
-    const pin = button(isCluster ? 'pin cluster' : 'pin', isCluster ? String(count) : symbolFor(place), () => {
-      if (placing) return;
-      if (!isCluster) {
-        openPlace(place);
-      } else if (view.zoom < 10) {
-        const point = world(x / count, y / count);
-        Object.assign(view, point, { zoom: Math.min(12, view.zoom * 2) });
-        updateScale();
-        draw();
-      } else {
-        clusterOnly = new Set(members.map((entry) => entry.id));
-        byId('results').scrollTop = 0;
-        showDrawer('search');
-        render();
-        byId('results').querySelector('.result')?.focus();
-      }
-    });
-    pin.classList.toggle('found', !isCluster && isFound(place));
-    pin.classList.toggle('selected', !isCluster && selected?.id === place.id);
-    pin.title = title;
-    pin.setAttribute('aria-label', title);
-    pin.style.setProperty('--pin-color', isCluster ? 'var(--yellow)' : colorFor(place));
-    pin.style.left = x / count + 'px';
-    pin.style.top = y / count + 'px';
-    fragment.append(pin);
+  for (const cell of cells.values()) {
+    cell.x /= cell.members.length;
+    cell.y /= cell.members.length;
   }
-  markerLayer.replaceChildren(fragment);
+  if (pinIndex.levels.size >= 7) pinIndex.levels.delete(pinIndex.levels.keys().next().value);
+  const result = { cells, individual };
+  pinIndex.levels.set(step, result);
+  return result;
+}
+
+function activatePin(key) {
+  const cell = drawnPins.get(key)?.cell;
+  if (!cell || placing) return;
+  if (cell.members.length === 1) {
+    openPlace(cell.members[0]);
+  } else if (view.zoom < 10) {
+    Object.assign(view, { x: cell.x, y: cell.y, zoom: Math.min(12, view.zoom * 2) });
+    updateScale();
+    draw();
+  } else {
+    clusterOnly = new Set(cell.members.map((entry) => entry.id));
+    byId('results').scrollTop = 0;
+    showDrawer('search');
+    byId('results').querySelector('.result')?.focus();
+  }
+}
+
+function drawPins(origin) {
+  const gap = view.width < 650 ? 51 : 62;
+  const step = gap / (2 ** (Math.round(Math.log2(view.scale) * 2) / 2));
+  const { cells, individual } = indexPins(step);
+  const left = (-origin.x - 32) / view.scale;
+  const top = (-origin.y - 32) / view.scale;
+  const right = left + (view.width + 64) / view.scale;
+  const bottom = top + (view.height + 64) / view.scale;
+  const seen = new Set();
+  markerLayer.style.transform = `translate3d(${origin.x}px,${origin.y}px,0)`;
+  for (let y = Math.floor(top / step); y <= Math.floor(bottom / step); y++) {
+    for (let x = Math.floor(left / step); x <= Math.floor(right / step); x++) {
+      const cell = cells.get(x + ':' + y);
+      if (cell) updatePin(x + ':' + y, cell);
+    }
+  }
+  for (const [key, cell] of individual) updatePin(key, cell);
+  for (const [key, entry] of drawnPins) {
+    if (seen.has(key)) continue;
+    entry.pin.remove();
+    drawnPins.delete(key);
+  }
+
+  function updatePin(key, cell) {
+    if (cell.x < left || cell.x > right || cell.y < top || cell.y > bottom) return;
+    seen.add(key);
+    let entry = drawnPins.get(key);
+    if (!entry) {
+      const pin = button('pin', null, () => activatePin(key));
+      entry = { pin };
+      drawnPins.set(key, entry);
+      markerLayer.append(pin);
+    }
+    if (entry.cell !== cell) {
+      const { pin } = entry;
+      const count = cell.members.length;
+      const [place] = cell.members;
+      const cluster = count > 1;
+      const name = cluster ? `${count} мест рядом` : place.title;
+      pin.textContent = cluster ? String(count) : symbolFor(place);
+      pin.classList.toggle('cluster', cluster);
+      pin.classList.toggle('found', !cluster && isFound(place));
+      pin.classList.toggle('selected', !cluster && selected?.id === place.id);
+      pin.title = name;
+      pin.setAttribute('aria-label', name);
+      pin.style.setProperty('--pin-color', cluster ? 'var(--yellow)' : colorFor(place));
+    }
+    if (entry.cell !== cell || entry.scale !== view.scale) {
+      entry.pin.style.translate = `${cell.x * view.scale}px ${cell.y * view.scale}px`;
+      entry.scale = view.scale;
+    }
+    entry.cell = cell;
+  }
 }
 
 function boundView() {
@@ -443,23 +583,27 @@ function fitSelection() {
 const fingers = new Map();
 let dragged = false;
 function point(event) {
-  const rect = map.getBoundingClientRect();
-  return { x: event.clientX - rect.left, y: event.clientY - rect.top };
+  return { x: event.clientX - mapBounds.left, y: event.clientY - mapBounds.top };
 }
 
 function pinch([first, second]) {
   return { x: (first.x + second.x) / 2, y: (first.y + second.y) / 2, span: Math.hypot(first.x - second.x, first.y - second.y) };
 }
 
-canvas.addEventListener('pointerdown', (event) => {
+map.addEventListener('pointerdown', (event) => {
   if (event.button !== 0 || fingers.size >= 2) return;
+  if (event.target !== terrain && !event.target.closest('.pin')) return;
+  mapBounds = map.getBoundingClientRect();
   if (!fingers.size) dragged = false;
-  canvas.setPointerCapture(event.pointerId);
+  if (event.target === terrain) map.setPointerCapture(event.pointerId);
   const pos = point(event);
   fingers.set(event.pointerId, { ...pos, startX: pos.x, startY: pos.y });
-  if (fingers.size === 2) dragged = true;
+  if (fingers.size === 2) {
+    for (const id of fingers.keys()) map.setPointerCapture(id);
+    dragged = true;
+  }
 });
-canvas.addEventListener('pointermove', (event) => {
+map.addEventListener('pointermove', (event) => {
   const last = fingers.get(event.pointerId);
   if (!last) return;
   const pos = point(event);
@@ -471,6 +615,7 @@ canvas.addEventListener('pointermove', (event) => {
     return;
   }
   if (!dragged && Math.hypot(pos.x - last.startX, pos.y - last.startY) < 5) return;
+  if (!map.hasPointerCapture(event.pointerId)) map.setPointerCapture(event.pointerId);
   dragged = true;
   map.classList.add('dragging');
   view.x -= (pos.x - last.x) / view.scale;
@@ -495,8 +640,15 @@ function finishPointer(event) {
   markerForm.reset();
   markerDialog.showModal();
 }
-for (const name of ['pointerup', 'pointercancel', 'lostpointercapture']) canvas.addEventListener(name, finishPointer);
-canvas.addEventListener('wheel', (event) => {
+for (const name of ['pointerup', 'pointercancel']) map.addEventListener(name, finishPointer);
+map.addEventListener('lostpointercapture', (event) => {
+  if (event.target === map) finishPointer(event);
+});
+map.addEventListener('pointerleave', (event) => {
+  if (!map.hasPointerCapture(event.pointerId)) finishPointer(event);
+});
+map.addEventListener('wheel', (event) => {
+  if (event.target !== terrain && !event.target.closest('.pin')) return;
   event.preventDefault();
   const pos = point(event);
   zoom(Math.exp(-Math.sign(event.deltaY) * .15), pos.x, pos.y);
@@ -552,7 +704,7 @@ function openPlace(place) {
 
 function placeSequence(place) {
   if (place.category === 'personal') return [place];
-  const narrowed = search.value.trim() || typeFilter || activeCategories.size !== categoryButtons.size || clusterOnly;
+  const narrowed = search.value.trim() || typeFilter || collectionFilter || activeCategories.size !== categoryButtons.size || clusterOnly;
   const context = clusterOnly ? visible.filter((entry) => clusterOnly.has(entry.id)) : visible;
   if (narrowed && context.some((entry) => entry.id === place.id)) return context;
   return places.filter((entry) => entry.facet === place.facet && (!byId('hide-found').checked || !isFound(entry) || entry.id === place.id));
@@ -728,9 +880,13 @@ byId('zoom-in').addEventListener('click', () => zoom(1.3));
 byId('zoom-out').addEventListener('click', () => zoom(1 / 1.3));
 byId('map-home').addEventListener('click', () => center(null));
 byId('hide-found').addEventListener('change', resetResults);
-search.addEventListener('input', resetResults);
+search.addEventListener('input', () => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(resetResults, 65);
+});
 search.addEventListener('focus', () => showDrawer('search'));
 function showSelection() {
+  if (searchTimer !== undefined) resetResults();
   showDrawer(null);
   search.blur();
   fitSelection();
@@ -738,6 +894,7 @@ function showSelection() {
 search.addEventListener('keydown', (event) => {
   if (event.key === 'Enter') {
     event.preventDefault();
+    if (searchTimer !== undefined) resetResults();
     if (visible.length) showSelection();
   }
 });
@@ -759,7 +916,9 @@ byId('close-drawer').addEventListener('click', () => {
 });
 function goBack() {
   if (noteDialog.open || shareDialog.open || markerDialog.open) return;
-  if (drawer) {
+  if (plusDialog.open) {
+    plusDialog.close();
+  } else if (drawer) {
     search.blur();
     showDrawer(null);
   } else if (detail.open) detail.close();
@@ -770,7 +929,7 @@ if (tg?.initData && tg.isVersionAtLeast('6.1')) tg.BackButton.onClick(goBack);
 for (const close of document.querySelectorAll('[data-close]')) {
   close.addEventListener('click', () => byId(close.dataset.close).close());
 }
-for (const dialog of [shareDialog, markerDialog, noteDialog]) {
+for (const dialog of [shareDialog, markerDialog, noteDialog, plusDialog]) {
   dialog.addEventListener('click', (event) => {
     if (event.target !== dialog) return;
     const bounds = dialog.getBoundingClientRect();
