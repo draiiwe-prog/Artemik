@@ -1,5 +1,6 @@
-import { categories, collections, markerColors, places, placesById, types } from './places.mjs?v=2';
-import { HEIGHT, WIDTH, MAP_SOURCE, terrainRenderer } from './map.mjs?v=2';
+import { categories, collections, markerColors, places, placesById, types, updatePaidCatalog } from './places.mjs?v=3';
+import { HEIGHT, WIDTH, MAP_SOURCE, terrainRenderer } from './map.mjs?v=3';
+import { paymentApi } from './payment-api.mjs?v=3';
 import { botUsername } from './config.mjs';
 
 const byId = (id) => document.getElementById(id);
@@ -30,7 +31,7 @@ const storageKey = `${storagePrefix}:${tg?.initDataUnsafe?.user?.id ?? 'browser'
 const changed = new Set();
 const entries = readLocal();
 const categoryTotals = new Map();
-for (const { category } of places) categoryTotals.set(category, (categoryTotals.get(category) ?? 0) + 1);
+refreshCategoryTotals();
 const collectionTotal = [...collections.values()].reduce((total, group) => total + group.total, 0);
 
 const overview = { x: 413, y: 500, zoom: 1 };
@@ -53,6 +54,17 @@ let frameRequest = 0;
 let pinIndex;
 const drawnPins = new Map();
 let progress;
+let paidAccess = !paymentApi;
+let salesEnabled = false;
+let paymentBusy = false;
+let checkingAccess;
+let incomingPayload;
+let paymentStatus = tg?.initData ? 'Проверяем доступ…' : 'Для покупки открой карту внутри Telegram.';
+
+function refreshCategoryTotals() {
+  categoryTotals.clear();
+  for (const { category } of places) categoryTotals.set(category, (categoryTotals.get(category) ?? 0) + 1);
+}
 
 function readLocal() {
   try {
@@ -262,15 +274,22 @@ renderTypes();
 
 function renderPlus() {
   const stats = currentProgress();
-  byId('plus-summary').textContent = `Собрано ${stats.collected.toLocaleString('ru')} из ${collectionTotal.toLocaleString('ru')} находок`;
+  byId('plus-summary').textContent = paidAccess
+    ? `Собрано ${stats.collected.toLocaleString('ru')} из ${collectionTotal.toLocaleString('ru')} находок`
+    : `${collectionTotal.toLocaleString('ru')} находок в ${collections.size} коллекциях. Разовый доступ для текущего аккаунта Telegram.`;
+  byId('plus-show-all').hidden = !paidAccess;
+  byId('plus-payment').hidden = paidAccess;
+  byId('plus-payment-state').textContent = paymentStatus;
+  byId('plus-buy').disabled = paymentBusy || !salesEnabled || !tg?.initData;
+  byId('plus-check').disabled = paymentBusy || !tg?.initData;
   const grid = document.createDocumentFragment();
   for (const [id, group] of collections) {
-    const card = button('plus-card', null, () => showCollection(id));
+    const card = paidAccess ? button('plus-card', null, () => showCollection(id)) : element('div', 'plus-card');
     const icon = element('span', '', group.icon);
     icon.setAttribute('aria-hidden', 'true');
     const info = element('span');
     const count = stats.groups.get(id) ?? 0;
-    info.append(element('strong', '', `${count} / ${group.total}`), element('small', '', group.label));
+    info.append(element('strong', '', paidAccess ? `${count} / ${group.total}` : group.total), element('small', '', group.label));
     card.append(icon, info);
     grid.append(card);
   }
@@ -278,6 +297,7 @@ function renderPlus() {
 }
 
 function showCollection(id) {
+  if (!paidAccess) return;
   plusDialog.close();
   search.value = '';
   activeCategories = new Set(Object.keys(categories));
@@ -295,10 +315,97 @@ byId('open-plus').addEventListener('click', () => {
   setPlacement(false);
   renderPlus();
   plusDialog.showModal();
+  checkAccess();
   updateBackButton();
 });
 byId('plus-show-all').addEventListener('click', () => showCollection('all'));
 plusDialog.addEventListener('close', updateBackButton);
+
+async function paymentRequest(path, method = 'GET') {
+  const response = await fetch(new URL(path, paymentApi), {
+    method,
+    headers: { Authorization: 'tma ' + tg.initData },
+    signal: AbortSignal.timeout(8000),
+  });
+  if (!response.ok) throw new Error('Платёжный сервер недоступен');
+  return response.json();
+}
+
+function replacePaidCatalog(rows) {
+  updatePaidCatalog(rows);
+  refreshCategoryTotals();
+  progress = undefined;
+  pinIndex = undefined;
+  if (selected?.collection && !paidAccess) detail.close();
+  if (!paidAccess && collectionFilter) collectionFilter = '';
+  render();
+}
+
+function checkAccess(afterPayment = false) {
+  if (!paymentApi || !tg?.initData) return;
+  if (checkingAccess) return checkingAccess;
+  checkingAccess = (async () => {
+    const attempts = afterPayment ? 6 : 1;
+    try {
+      for (let attempt = 0; attempt < attempts; attempt++) {
+        const status = await paymentRequest('/api/status');
+        salesEnabled = status.enabled === true;
+        if (status.access && !paidAccess) {
+          const data = await paymentRequest('/api/collections');
+          paidAccess = true;
+          replacePaidCatalog(data.records);
+          const place = placeFromPayload(incomingPayload);
+          if (place) {
+            if (plusDialog.open) plusDialog.close();
+            openPlace(place);
+          }
+          incomingPayload = undefined;
+          return;
+        }
+        if (!status.access && paidAccess) {
+          paidAccess = false;
+          replacePaidCatalog([]);
+        }
+        if (status.access || !afterPayment) break;
+        if (attempt + 1 < attempts) await new Promise((resolve) => setTimeout(resolve, 900));
+      }
+      paymentStatus = afterPayment && !paidAccess ? 'Ожидаем подтверждение Telegram. Нажми «Проверить доступ» через минуту.' : salesEnabled ? '249 Telegram Stars списываются один раз.' : 'Покупки временно недоступны.';
+    } catch {
+      if (!paidAccess) salesEnabled = false;
+      paymentStatus = 'Не удалось проверить доступ. Попробуй ещё раз.';
+    } finally {
+      checkingAccess = undefined;
+      if (plusDialog.open) renderPlus();
+    }
+  })();
+  return checkingAccess;
+}
+
+byId('plus-check').addEventListener('click', () => checkAccess());
+byId('plus-buy').addEventListener('click', async () => {
+  if (paymentBusy || !salesEnabled || !tg?.initData || !tg.isVersionAtLeast('6.1')) return;
+  paymentBusy = true;
+  paymentStatus = 'Создаём счёт…';
+  renderPlus();
+  try {
+    const data = await paymentRequest('/api/invoice', 'POST');
+    const outcome = await new Promise((resolve) => tg.openInvoice(data.invoice, resolve));
+    if (outcome === 'paid' || outcome === 'pending') paymentStatus = 'Проверяем статус в Telegram…';
+    if (plusDialog.open) renderPlus();
+    await checkAccess(outcome === 'paid' || outcome === 'pending');
+  } catch {
+    await checkAccess();
+    if (!paidAccess) paymentStatus = 'Не удалось открыть счёт. Попробуй ещё раз или обратись в поддержку.';
+  } finally {
+    paymentBusy = false;
+    if (plusDialog.open) renderPlus();
+  }
+});
+byId('plus-support').addEventListener('click', (event) => {
+  if (!tg?.initData) return;
+  event.preventDefault();
+  tg.openTelegramLink(event.currentTarget.href);
+});
 
 function render() {
   const results = byId('results');
@@ -945,11 +1052,15 @@ detail.addEventListener('close', () => {
 new ResizeObserver(resize).observe(map);
 resize();
 setPlacement(false);
-const incoming = [
+const payloads = [
   location.hash.slice(1),
   new URLSearchParams(location.search).get('tgWebAppStartParam'),
   tg?.initDataUnsafe?.start_param,
-].map(placeFromPayload).find(Boolean);
+];
+const incoming = payloads.map(placeFromPayload).find(Boolean);
+if (!incoming) incomingPayload = payloads.find((payload) => payload?.startsWith('p_'));
 if (incoming?.shared) shared = incoming;
 if (incoming) openPlace(incoming); else render();
 loadCloud();
+checkAccess();
+document.addEventListener('visibilitychange', () => { if (!document.hidden && !paymentBusy) checkAccess(); });

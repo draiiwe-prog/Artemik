@@ -6,10 +6,10 @@
   <meta name="theme-color" content="#131d23">
   <meta name="description" content="Интерактивная карта Леониды в GTA 6. Ищите машины, сейфы, оружие и коллекционные карточки.">
   <title>Карта GTA 6 | Леонида</title>
-  <link rel="stylesheet" href="./style.css?v=2">
+  <link rel="stylesheet" href="./style.css?v=3">
   <script defer src="https://telegram.org/js/telegram-web-app.js"></script>
-  <link rel="modulepreload" href="./catalog.mjs">
-  <script type="module" src="./app.mjs?v=2"></script>
+  <link rel="modulepreload" href="./catalog.mjs?v=3">
+  <script type="module" src="./app.mjs?v=3"></script>
 </head>
 <body>
   <header class="topbar">
@@ -73,6 +73,14 @@
       <h2 id="plus-title">Карта+</h2>
       <p id="plus-summary" class="plus-summary"></p>
       <button id="plus-show-all" class="primary plus-all" type="button">Все коллекции на карте</button>
+      <div id="plus-payment" hidden>
+        <p id="plus-payment-state" class="plus-summary" role="status"></p>
+        <button id="plus-buy" class="primary plus-all" type="button" disabled>Открыть Карту+ за 249 ⭐</button>
+        <div class="plus-support">
+          <button id="plus-check" class="secondary" type="button">Проверить доступ</button>
+          <a id="plus-support" class="secondary" href="https://t.me/GTA6LeonidaMapBot?start=paysupport" target="_blank" rel="noopener">Поддержка оплаты</a>
+        </div>
+      </div>
       <div id="plus-collections" class="plus-grid" aria-label="Список коллекций"></div>
     </div>
   </dialog>

@@ -155,6 +155,8 @@ button:disabled { opacity: .46; cursor: default; }
 .plus-card strong, .plus-card small { display: block; }
 .plus-card strong { color: var(--cream); font-size: 15px; }
 .plus-card small { color: #bac9ca; font-size: 11px; line-height: 1.15; }
+.plus-support { display: flex; flex-wrap: wrap; gap: 7px; margin: -5px 0 13px; font-size: 11px; }
+.plus-support > * { min-height: 32px; }
 @media (max-width: 650px) {
   .topbar { height: 60px; padding: 0 13px; }
   .identity, .top-right { gap: 8px; }

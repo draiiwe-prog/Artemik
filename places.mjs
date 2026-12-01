@@ -1,4 +1,5 @@
-import { records, kinds } from './catalog.mjs';
+import * as catalog from './catalog.mjs?v=3';
+const { records, kinds } = catalog;
 
 export const categories = {
   card: { label: 'Карточки', symbol: '✦', color: 'var(--violet)', keywords: 'карточка коллекционные карты' },
@@ -65,7 +66,7 @@ const groupByFact = {
   'Luxury Watch': 'watch', 'Waink Noflusher': 'noflusher',
 };
 
-export const places = records.map(([id, kind, x, y, title, region, description, fact, sources]) => {
+function placeFromRecord([id, kind, x, y, title, region, description, fact, sources]) {
   const facet = kind === 'vehicle' ? vehicleTypes[fact] || kind : kind;
   const type = types[facet];
   const category = type?.category || 'other';
@@ -75,10 +76,23 @@ export const places = records.map(([id, kind, x, y, title, region, description, 
   const keywords = [searchTitle, region, description, fact, type?.label, type?.english, groupDetails[collection]?.[0], categories[category].keywords]
     .join(' ').toLowerCase().replaceAll('ё', 'е');
   return { id, facet, category, collection, x, y, title, region, description, fact, sources, keywords, searchTitle };
-});
+}
+export const places = records.map(placeFromRecord);
 export const placesById = new Map(places.map((place) => [place.id, place]));
+const freeCount = places.length;
+
+export function updatePaidCatalog(paidRecords = []) {
+  for (const { id } of places.splice(freeCount)) placesById.delete(id);
+  for (const row of paidRecords) {
+    const place = placeFromRecord(row);
+    if (!place.collection || placesById.has(place.id)) continue;
+    places.push(place);
+    placesById.set(place.id, place);
+  }
+}
 const counts = new Map();
 for (const { collection } of places) {
   if (collection) counts.set(collection, (counts.get(collection) || 0) + 1);
 }
+for (const [id, count] of Object.entries(catalog.collectionCounts ?? {})) counts.set(id, count);
 export const collections = new Map(Object.entries(groupDetails).filter(([id]) => counts.has(id)).map(([id, [label, icon]]) => [id, { label, icon, total: counts.get(id) }]));
