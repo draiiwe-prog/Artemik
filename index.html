@@ -6,10 +6,10 @@
   <meta name="theme-color" content="#131d23">
   <meta name="description" content="Интерактивная карта Леониды в GTA 6. Ищите машины, сейфы, оружие и коллекционные карточки.">
   <title>Карта GTA 6 | Леонида</title>
-  <link rel="stylesheet" href="./style.css?v=4">
+  <link rel="stylesheet" href="./style.css?v=5">
   <script defer src="https://telegram.org/js/telegram-web-app.js"></script>
-  <link rel="modulepreload" href="./catalog.mjs?v=4">
-  <script type="module" src="./app.mjs?v=4"></script>
+  <link rel="modulepreload" href="./catalog.mjs?v=5">
+  <script type="module" src="./app.mjs?v=5"></script>
 </head>
 <body>
   <header class="topbar">
@@ -53,6 +53,7 @@
       <div class="drawer-heading"><h2 id="drawer-title">Поиск</h2><button id="close-drawer" class="dock-button" type="button" aria-label="Закрыть панель">×</button></div>
       <div id="filter-content" class="filter-content" hidden>
         <div class="filter-tools"><button id="select-all" class="secondary" type="button">Все категории</button><label class="progress-filter"><input id="hide-found" type="checkbox"> Скрыть найденные</label><label class="progress-filter"><input id="favorites-only" type="checkbox"> Только избранные</label></div>
+        <label class="district-field">Район<select id="district-filter"></select></label>
         <div id="categories" class="categories" aria-label="Категории"></div>
       </div>
       <div id="search-content" class="search-content">
@@ -86,6 +87,25 @@
   </dialog>
   <dialog id="detail" aria-labelledby="detail-title">
     <div id="detail-body"></div>
+  </dialog>
+  <dialog id="photo-dialog" aria-labelledby="photo-title">
+    <div class="dialog-content">
+      <button type="button" class="close" data-close="photo-dialog" aria-label="Закрыть фото">×</button>
+      <h2 id="photo-title">Фото места</h2>
+      <img id="point-photo-large" class="point-photo-large" alt="">
+      <p id="point-photo-credit" class="detail-region" hidden></p>
+    </div>
+  </dialog>
+  <dialog id="report-dialog" aria-labelledby="report-title">
+    <form id="report-form" class="dialog-content">
+      <button type="button" class="close" data-close="report-dialog" aria-label="Закрыть форму">×</button>
+      <h2 id="report-title">Предложить правку</h2>
+      <p id="report-place" class="detail-region"></p>
+      <label class="field">Что уточнить<textarea name="message" minlength="5" maxlength="600" rows="4" required></textarea></label>
+      <label class="field">Фото по желанию<input name="photo" type="file" accept="image/jpeg,image/png,image/webp"><small>JPG, PNG или WebP до 4 МБ. Файл увидит владелец карты.</small></label>
+      <p id="report-status" class="detail-region" role="status" hidden></p>
+      <button type="submit" class="primary wide">Отправить владельцу</button>
+    </form>
   </dialog>
   <dialog id="note-dialog" aria-labelledby="note-title">
     <form id="note-form" class="dialog-content">

@@ -1,4 +1,4 @@
-import * as catalog from './catalog.mjs?v=4';
+import * as catalog from './catalog.mjs?v=5';
 const { records, kinds } = catalog;
 
 export const categories = {
@@ -66,20 +66,24 @@ const groupByFact = {
   'Luxury Watch': 'watch', 'Waink Noflusher': 'noflusher',
 };
 
+const weaponTypes = { 'Weapon pickup': 'Оружие на земле', 'Unique Weapon': 'Уникальное оружие' };
+
 export function normalize(value = '') {
   return value.trim().toLowerCase().replaceAll('ё', 'е').normalize('NFD').replace(/(\p{Script=Latin})\p{M}+/gu, '$1').normalize('NFC');
 }
 
-function placeFromRecord([id, kind, x, y, title, region, description, fact, hint]) {
+function placeFromRecord([id, kind, x, y, title, region, description, fact, hint, photoCredit]) {
   const facet = kind === 'vehicle' ? vehicleTypes[fact] || kind : kind;
   const type = types[facet];
   const category = type?.category || 'other';
+  const subtypeLabel = kind === 'weapon' ? weaponTypes[fact] : kind === 'card' && /\bcard$/i.test(fact || '') ? fact.replace(/\s+card$/i, '') : '';
+  const subtype = subtypeLabel ? `${facet}/${fact}` : facet;
   const byKind = kind === 'package' && /shipwreck/i.test(title) ? 'shipwreck' : Object.hasOwn(groupDetails, kind) ? kind : '';
   const collection = Object.hasOwn(groupByFact, fact) ? groupByFact[fact] : byKind;
   const searchTitle = normalize(title);
   const localizedHint = typeof hint === 'string' ? hint : '';
-  const keywords = normalize([searchTitle, region, description, localizedHint, fact, type?.label, type?.english, groupDetails[collection]?.[0], categories[category].keywords].join(' '));
-  return { id, facet, category, collection, x, y, title, region, description, fact, hint: localizedHint, keywords, searchTitle };
+  const keywords = normalize([searchTitle, region, description, localizedHint, fact, subtypeLabel, type?.label, type?.english, groupDetails[collection]?.[0], categories[category].keywords].join(' '));
+  return { id, facet, category, collection, x, y, title, region, description, fact, hint: localizedHint, keywords, searchTitle, subtype, subtypeLabel: subtypeLabel || type?.label || categories[category].label, photoCredit };
 }
 export const places = records.map(placeFromRecord);
 export const placesById = new Map(places.map((place) => [place.id, place]));

@@ -1,6 +1,8 @@
-import { categories, collections, markerColors, normalize, places, placesById, types, updatePaidCatalog } from './places.mjs?v=4';
-import { HEIGHT, WIDTH, terrainRenderer } from './map.mjs?v=4';
-import { paymentApi } from './payment-api.mjs?v=4';
+import { categories, collections, markerColors, normalize, places, placesById, types, updatePaidCatalog } from './places.mjs?v=5';
+import { HEIGHT, WIDTH, terrainRenderer } from './map.mjs?v=5';
+import { paymentApi } from './payment-api.mjs?v=5';
+import { photos } from './photos.mjs?v=5';
+import { createProgressSync, isProgressKey } from './progress-sync.mjs?v=5';
 import { botUsername } from './config.mjs';
 
 const byId = (id) => document.getElementById(id);
@@ -18,7 +20,11 @@ const drawTerrain = terrainRenderer(art, byId('terrain-tiles'));
 const markerLayer = byId('markers');
 const search = byId('search');
 const favoritesOnly = byId('favorites-only');
+const districtSelect = byId('district-filter');
 const detail = byId('detail');
+const photoDialog = byId('photo-dialog');
+const reportDialog = byId('report-dialog');
+const reportForm = byId('report-form');
 const noteDialog = byId('note-dialog');
 const noteForm = byId('note-form');
 const plusDialog = byId('map-plus');
@@ -32,18 +38,21 @@ const storageKey = `${storagePrefix}:${tg?.initDataUnsafe?.user?.id ?? 'browser'
 const changed = new Set();
 const entries = readLocal();
 const categoryTotals = new Map();
+const subtypesByCategory = new Map();
 refreshCategoryTotals();
 const collectionTotal = [...collections.values()].reduce((total, group) => total + group.total, 0);
 
 const overview = { x: 413, y: 500, zoom: 1 };
 const view = { width: 1, height: 1, scale: 1, ...overview };
 let activeCategories = new Set(Object.keys(categories));
+const hiddenSubtypes = new Set();
 let typeFilter = '';
 let collectionFilter = '';
 let drawer = null;
 let resultLimit = 60;
 let clusterOnly = null;
 let selected = null;
+let detailPhotoUrl;
 let shared = null;
 let visible = [];
 let placing = false;
@@ -61,10 +70,22 @@ let paymentBusy = false;
 let checkingAccess;
 let incomingPayload;
 let paymentStatus = tg?.initData ? 'Проверяем доступ…' : 'Для покупки открой карту внутри Telegram.';
+const progressSync = paymentApi && tg?.initData ? createProgressSync({
+  request: paymentRequest, entries, storageKey, onUpdated: refreshProgress,
+  onError: () => message('Прогресс сохранён на устройстве. Синхронизация продолжится при подключении.'),
+}) : null;
 
 function refreshCategoryTotals() {
   categoryTotals.clear();
-  for (const { category } of places) categoryTotals.set(category, (categoryTotals.get(category) ?? 0) + 1);
+  subtypesByCategory.clear();
+  for (const { category, subtype, subtypeLabel } of places) {
+    categoryTotals.set(category, (categoryTotals.get(category) ?? 0) + 1);
+    if (!subtypesByCategory.has(category)) subtypesByCategory.set(category, new Map());
+    const subtypes = subtypesByCategory.get(category);
+    const current = subtypes.get(subtype);
+    if (current) current.total++;
+    else subtypes.set(subtype, { label: subtypeLabel, total: 1 });
+  }
 }
 
 function readLocal() {
@@ -89,6 +110,10 @@ function saveEntry(key, value) {
   progress = undefined;
   pinIndex = undefined;
   saveLocal();
+  if (progressSync && isProgressKey(key)) {
+    progressSync.record(key, value);
+    return;
+  }
   if (!cloud) return;
   const done = (err) => {
     if (err) message('Сохранено на устройстве. Telegram не синхронизировал изменение');
@@ -108,16 +133,24 @@ function loadCloud() {
         for (const [key, raw] of Object.entries(values)) {
           const localKey = key.slice(prefix.length);
           if (changed.has(localKey)) continue;
-          try { entries.set(localKey, JSON.parse(raw)); } catch { /* ignore invalid entry */ }
+          try {
+            const value = JSON.parse(raw);
+            if (progressSync && isProgressKey(localKey)) progressSync.importLegacy(localKey, value);
+            else entries.set(localKey, value);
+          } catch { /* ignore invalid entry */ }
         }
-        progress = undefined;
-        pinIndex = undefined;
-        saveLocal();
-        render();
-        if (detail.open && selected) renderDetail(selected);
+        refreshProgress();
       });
     }
   });
+}
+
+function refreshProgress() {
+  progress = undefined;
+  pinIndex = undefined;
+  saveLocal();
+  render();
+  if (detail.open && selected) renderDetail(selected);
 }
 
 function isFound(place) {
@@ -136,6 +169,7 @@ function currentProgress() {
   if (progress) return progress;
   const categories = new Map();
   const groups = new Map();
+  const subtypes = new Map();
   let total = 0;
   let collected = 0;
   for (const [key, value] of entries) {
@@ -144,12 +178,13 @@ function currentProgress() {
     if (!place) continue;
     total++;
     categories.set(place.category, (categories.get(place.category) ?? 0) + 1);
+    subtypes.set(place.subtype, (subtypes.get(place.subtype) ?? 0) + 1);
     if (place.collection) {
       collected++;
       groups.set(place.collection, (groups.get(place.collection) ?? 0) + 1);
     }
   }
-  progress = { total, collected, categories, groups };
+  progress = { total, collected, categories, groups, subtypes };
   return progress;
 }
 
@@ -185,6 +220,8 @@ function colorFor(place) {
 
 function matches(place, words, hideFound) {
   if (!activeCategories.has(place.category)) return false;
+  if (hiddenSubtypes.has(place.subtype)) return false;
+  if (districtSelect.value && place.region !== districtSelect.value) return false;
   if (typeFilter && place.facet !== typeFilter) return false;
   if (collectionFilter && (!place.collection || (collectionFilter !== 'all' && place.collection !== collectionFilter))) return false;
   if (hideFound && isFound(place)) return false;
@@ -212,6 +249,7 @@ function showDrawer(next) {
 
 function setCategories(ids) {
   activeCategories = new Set(ids);
+  hiddenSubtypes.clear();
   typeFilter = '';
   collectionFilter = '';
   renderTypes();
@@ -225,20 +263,36 @@ function updateBackButton() {
 
 const categoryButtons = new Map();
 for (const [id, info] of Object.entries(categories)) {
+  const group = element('section', 'layer-group');
+  const header = element('div', 'layer-header');
   const row = element('label', 'layer');
   const toggle = element('input');
   toggle.type = 'checkbox';
   toggle.addEventListener('change', () => {
-    const next = new Set(activeCategories);
-    if (toggle.checked) next.add(id); else next.delete(id);
-    setCategories(next);
+    if (toggle.checked) activeCategories.add(id); else activeCategories.delete(id);
+    for (const subtype of subtypesByCategory.get(id)?.keys() ?? []) hiddenSubtypes.delete(subtype);
+    if (typeFilter && !activeCategories.has(types[typeFilter]?.category)) typeFilter = '';
+    renderTypes();
+    resetResults();
   });
   const icon = element('span', 'layer-dot');
   icon.style.background = info.color;
   const count = element('span', 'layer-count');
+  const list = element('div', 'subtype-list');
+  list.id = `sublayers-${id}`;
+  list.hidden = true;
+  const expand = button('layer-expand', '⌄', () => {
+    list.hidden = !list.hidden;
+    expand.setAttribute('aria-expanded', String(!list.hidden));
+  });
+  expand.setAttribute('aria-label', `Подкатегории: ${info.label}`);
+  expand.setAttribute('aria-controls', list.id);
+  expand.setAttribute('aria-expanded', 'false');
   row.append(toggle, icon, element('span', '', info.label), count);
-  categoryButtons.set(id, { toggle, count });
-  byId('categories').append(row);
+  header.append(row, expand);
+  group.append(header, list);
+  categoryButtons.set(id, { toggle, count, list, expand, children: new Map() });
+  byId('categories').append(group);
   if (['vehicle', 'safe', 'weapon', 'card', 'collectible', 'personal'].includes(id)) {
     byId('suggestions').append(button('chip', info.label, () => {
       search.value = '';
@@ -257,7 +311,45 @@ byId('suggestions').append(button('chip', '★ Избранные', () => {
   showDrawer('search');
 }));
 
-byId('select-all').addEventListener('click', () => setCategories(activeCategories.size === categoryButtons.size ? [] : Object.keys(categories)));
+function allLayersActive() {
+  return !hiddenSubtypes.size && activeCategories.size === categoryButtons.size;
+}
+
+function renderSubtypes() {
+  for (const [category, layer] of categoryButtons) {
+    const subtypes = subtypesByCategory.get(category) ?? new Map();
+    layer.expand.hidden = subtypes.size <= 1;
+    if (layer.expand.hidden) layer.list.hidden = true;
+    layer.children.clear();
+    const list = document.createDocumentFragment();
+    for (const [id, { label, total }] of [...subtypes].sort((a, b) => a[1].label.localeCompare(b[1].label, 'ru'))) {
+      const row = element('label', 'subtype-row');
+      const toggle = element('input');
+      toggle.type = 'checkbox';
+      const count = element('span', 'layer-count');
+      toggle.addEventListener('change', () => {
+        if (toggle.checked && !activeCategories.has(category)) {
+          activeCategories.add(category);
+          for (const sibling of subtypes.keys()) hiddenSubtypes.add(sibling);
+        }
+        if (toggle.checked) hiddenSubtypes.delete(id); else hiddenSubtypes.add(id);
+        typeFilter = '';
+        renderTypes();
+        resetResults();
+      });
+      row.append(toggle, element('span', '', label), count);
+      list.append(row);
+      layer.children.set(id, { toggle, count, total });
+    }
+    layer.list.replaceChildren(list);
+  }
+  const district = districtSelect.value;
+  const placesWithDistrict = [...new Set(places.map((place) => place.region).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ru'));
+  districtSelect.replaceChildren(new Option('Все районы', ''), ...placesWithDistrict.map((name) => new Option(name, name)));
+  if (placesWithDistrict.includes(district)) districtSelect.value = district;
+}
+
+byId('select-all').addEventListener('click', () => setCategories(allLayersActive() ? [] : Object.keys(categories)));
 
 const typeSelect = byId('type-filter');
 function renderTypes() {
@@ -281,6 +373,7 @@ typeSelect.addEventListener('change', () => {
   resetResults();
 });
 renderTypes();
+renderSubtypes();
 
 function renderPlus() {
   const stats = currentProgress();
@@ -312,6 +405,8 @@ function showCollection(id) {
   search.value = '';
   favoritesOnly.checked = false;
   activeCategories = new Set(Object.keys(categories));
+  hiddenSubtypes.clear();
+  districtSelect.value = '';
   collectionFilter = id;
   typeFilter = '';
   renderTypes();
@@ -332,10 +427,13 @@ byId('open-plus').addEventListener('click', () => {
 byId('plus-show-all').addEventListener('click', () => showCollection('all'));
 plusDialog.addEventListener('close', updateBackButton);
 
-async function paymentRequest(path, method = 'GET') {
+async function paymentRequest(path, method = 'GET', data) {
+  const headers = { Authorization: 'tma ' + tg.initData };
+  if (data) headers['Content-Type'] = 'application/json';
   const response = await fetch(new URL(path, paymentApi), {
     method,
-    headers: { Authorization: 'tma ' + tg.initData },
+    headers,
+    body: data ? JSON.stringify(data) : undefined,
     signal: AbortSignal.timeout(8000),
   });
   if (!response.ok) throw new Error('Платёжный сервер недоступен');
@@ -345,6 +443,7 @@ async function paymentRequest(path, method = 'GET') {
 function replacePaidCatalog(rows) {
   updatePaidCatalog(rows);
   refreshCategoryTotals();
+  renderSubtypes();
   progress = undefined;
   pinIndex = undefined;
   if (selected?.collection && !paidAccess) detail.close();
@@ -426,16 +525,25 @@ function render() {
   if (shared) personal.unshift(shared);
   const all = personal.length ? [...personal, ...places] : places;
   const stats = currentProgress();
-  for (const [id, { toggle, count }] of categoryButtons) {
+  for (const [id, { toggle, count, children }] of categoryButtons) {
     const total = id === 'personal' ? personal.length : categoryTotals.get(id) ?? 0;
     const found = stats.categories.get(id) ?? 0;
     const counter = found ? `${found} / ${total}` : String(total);
-    toggle.checked = activeCategories.has(id);
+    const active = activeCategories.has(id);
+    let enabled = 0;
+    for (const [key, child] of children) {
+      child.toggle.checked = active && !hiddenSubtypes.has(key);
+      if (child.toggle.checked) enabled++;
+      const progress = stats.subtypes.get(key) ?? 0;
+      child.count.textContent = progress ? `${progress} / ${child.total}` : String(child.total);
+    }
+    toggle.checked = active && (!children.size || enabled > 0);
+    toggle.indeterminate = enabled > 0 && enabled < children.size;
     if (count.textContent !== counter) count.textContent = counter;
   }
-  byId('select-all').textContent = activeCategories.size === categoryButtons.size ? 'Снять все' : 'Отметить все';
+  byId('select-all').textContent = allLayersActive() ? 'Снять все' : 'Отметить все';
   const hideFound = byId('hide-found').checked;
-  const narrowed = Boolean(words.length || typeFilter || collectionFilter || activeCategories.size !== categoryButtons.size || hideFound || favoritesOnly.checked || clusterOnly);
+  const narrowed = Boolean(words.length || typeFilter || collectionFilter || !allLayersActive() || districtSelect.value || hideFound || favoritesOnly.checked || clusterOnly);
   if (!narrowed) {
     visible = all;
   } else {
@@ -455,7 +563,7 @@ function render() {
   byId('selection-bar').hidden = !narrowed;
   const singleCategory = activeCategories.size === 1 ? categories[activeCategories.values().next().value].label : 'Подборка';
   const collectionLabel = collectionFilter === 'all' ? 'Карта+' : collections.get(collectionFilter)?.label;
-  const listLabel = words.length ? `«${search.value.trim()}»` : typeFilter ? types[typeFilter].label : collectionLabel || (favoritesOnly.checked ? 'Избранные' : singleCategory);
+  const listLabel = words.length ? `«${search.value.trim()}»` : typeFilter ? types[typeFilter].label : collectionLabel || districtSelect.value || (favoritesOnly.checked ? 'Избранные' : singleCategory);
   byId('selection-label').textContent = `${listLabel} · ${listed.length}`;
   byId('suggestions').hidden = narrowed;
   byId('show-on-map').disabled = !listed.length;
@@ -827,7 +935,7 @@ function openPlace(place) {
 function placeSequence(place) {
   if (place.category === 'personal') return [place];
   if (favoritesOnly.checked && !isFavorite(place)) return [place];
-  const narrowed = search.value.trim() || typeFilter || collectionFilter || activeCategories.size !== categoryButtons.size || favoritesOnly.checked || clusterOnly;
+  const narrowed = search.value.trim() || typeFilter || collectionFilter || !allLayersActive() || districtSelect.value || favoritesOnly.checked || clusterOnly;
   const context = clusterOnly ? visible.filter((entry) => clusterOnly.has(entry.id)) : visible;
   if (narrowed && context.some((entry) => entry.id === place.id)) return context;
   return places.filter((entry) => entry.facet === place.facet && (!byId('hide-found').checked || !isFound(entry) || entry.id === place.id));
@@ -862,6 +970,89 @@ noteForm.addEventListener('submit', (event) => {
   message('Заметка сохранена');
 });
 
+function appendPointPhoto(body, place) {
+  const media = Object.hasOwn(photos, place.id) ? photos[place.id] : null;
+  if (!media && !place.photoCredit) return;
+  if (media && !/^photo-[a-z0-9_-]+\.webp$/.test(media.file)) return;
+  const image = element('img', 'point-photo');
+  if (media) image.src = new URL('./' + media.file, import.meta.url).href;
+  image.alt = `Фото места ${place.title}`;
+  image.loading = 'lazy';
+  image.decoding = 'async';
+  const open = button('point-photo-button', null, () => {
+    const large = byId('point-photo-large');
+    large.src = image.src;
+    large.alt = image.alt;
+    const credit = byId('point-photo-credit');
+    const attribution = media?.credit || place.photoCredit;
+    credit.textContent = attribution;
+    credit.hidden = !attribution;
+    photoDialog.showModal();
+  });
+  open.setAttribute('aria-label', 'Открыть фото места');
+  open.append(image);
+  image.addEventListener('error', () => open.remove(), { once: true });
+  body.append(open);
+  if (!media) {
+    open.hidden = true;
+    fetch(new URL('/api/collection-photo/' + encodeURIComponent(place.id), paymentApi), {
+      headers: { Authorization: 'tma ' + tg.initData }, signal: AbortSignal.timeout(8_000),
+    }).then((response) => response.ok ? response.blob() : null).then((blob) => {
+      if (!blob || !open.isConnected) return;
+      detailPhotoUrl = URL.createObjectURL(blob);
+      image.src = detailPhotoUrl;
+      open.hidden = false;
+    }).catch(() => open.remove());
+  }
+}
+
+function releaseDetailPhoto() {
+  if (detailPhotoUrl) URL.revokeObjectURL(detailPhotoUrl);
+  detailPhotoUrl = undefined;
+}
+
+function openReport(place) {
+  if (reportForm.querySelector('button[type="submit"]').disabled) return;
+  reportForm.reset();
+  reportForm.dataset.place = place.id;
+  byId('report-place').textContent = place.title;
+  const status = byId('report-status');
+  status.hidden = true;
+  reportDialog.showModal();
+}
+
+reportForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const submit = reportForm.querySelector('button[type="submit"]');
+  const status = byId('report-status');
+  const data = new FormData(reportForm);
+  const photo = data.get('photo');
+  status.hidden = false;
+  if (photo.size > 4_000_000) {
+    status.textContent = 'Фото должно быть до 4 МБ.';
+    return;
+  }
+  if (!photo.size) data.delete('photo');
+  data.set('place', reportForm.dataset.place);
+  submit.disabled = true;
+  status.textContent = 'Отправляем правку…';
+  try {
+    const response = await fetch(new URL('/api/report', paymentApi), {
+      method: 'POST', headers: { Authorization: 'tma ' + tg.initData }, body: data, signal: AbortSignal.timeout(17_000),
+    });
+    if (response.status === 429) status.textContent = 'Лимит правок на этот час исчерпан. Попробуй позже.';
+    else if (!response.ok) status.textContent = 'Не удалось отправить. Проверь текст и формат файла.';
+    else {
+      reportDialog.close();
+      message('Правка отправлена владельцу');
+    }
+  } catch {
+    status.textContent = 'Не удалось отправить. Попробуй ещё раз.';
+  } finally {
+    submit.disabled = false;
+  }
+});
+
 function safeCode(place) {
   if (place.category !== 'safe') return '';
   return `${place.description || ''} ${place.title}`.match(/\b(?:code|combination)\s*:?\s*(\d{4,8}|\d{1,2}[-– ]\d{1,2}[-– ]\d{1,2})(?!\d)/i)?.[1] || '';
@@ -883,6 +1074,7 @@ function appendPointGuide(body, place) {
 }
 
 function renderDetail(place) {
+  releaseDetailPhoto();
   const body = element('div', 'dialog-content');
   const close = button('close', '×', () => detail.close());
   close.setAttribute('aria-label', 'Закрыть');
@@ -894,6 +1086,7 @@ function renderDetail(place) {
   preview.setAttribute('aria-label', 'Схема местности с отмеченной точкой');
   body.append(close, label, title);
   if (place.region) body.append(element('p', 'detail-region', place.region));
+  appendPointPhoto(body, place);
   body.append(preview);
   if (place.category !== 'personal') {
     const favorite = button('secondary point-favorite', null, () => {
@@ -914,6 +1107,7 @@ function renderDetail(place) {
     const note = entries.get('note_' + place.id);
     if (note) body.append(element('p', 'saved-note', note));
     body.append(button('note-button', note ? 'Изменить личную заметку' : '+ Личная заметка', () => openNote(place)));
+    if (paymentApi && tg?.initData) body.append(button('note-button', 'Предложить правку', () => openReport(place)));
   } else if (place.description) {
     body.append(element('p', 'description', place.description));
   }
@@ -1043,6 +1237,7 @@ byId('zoom-out').addEventListener('click', () => zoom(1 / 1.3));
 byId('map-home').addEventListener('click', () => center(null));
 byId('hide-found').addEventListener('change', resetResults);
 favoritesOnly.addEventListener('change', resetResults);
+districtSelect.addEventListener('change', resetResults);
 search.addEventListener('input', () => {
   clearTimeout(searchTimer);
   searchTimer = setTimeout(resetResults, 65);
@@ -1065,6 +1260,7 @@ function clearSelection() {
   search.value = '';
   byId('hide-found').checked = false;
   favoritesOnly.checked = false;
+  districtSelect.value = '';
   setCategories(Object.keys(categories));
 }
 byId('show-on-map').addEventListener('click', showSelection);
@@ -1079,21 +1275,24 @@ byId('close-drawer').addEventListener('click', () => {
   showDrawer(null);
 });
 function goBack() {
-  if (noteDialog.open || shareDialog.open || markerDialog.open) return;
-  if (plusDialog.open) {
-    plusDialog.close();
-  } else if (drawer) {
+  const modal = [reportDialog, photoDialog, noteDialog, shareDialog, markerDialog, plusDialog].find((item) => item.open);
+  if (modal) modal.close();
+  else if (drawer) {
     search.blur();
     showDrawer(null);
   } else if (detail.open) detail.close();
   else if (placing) setPlacement(false);
 }
-document.addEventListener('keydown', (event) => { if (event.key === 'Escape') goBack(); });
+document.addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape') return;
+  event.preventDefault();
+  goBack();
+});
 if (tg?.initData && tg.isVersionAtLeast('6.1')) tg.BackButton.onClick(goBack);
 for (const close of document.querySelectorAll('[data-close]')) {
   close.addEventListener('click', () => byId(close.dataset.close).close());
 }
-for (const dialog of [shareDialog, markerDialog, noteDialog, plusDialog]) {
+for (const dialog of [shareDialog, markerDialog, noteDialog, plusDialog, photoDialog, reportDialog]) {
   dialog.addEventListener('click', (event) => {
     if (event.target !== dialog) return;
     const bounds = dialog.getBoundingClientRect();
@@ -1102,6 +1301,7 @@ for (const dialog of [shareDialog, markerDialog, noteDialog, plusDialog]) {
 }
 detail.addEventListener('close', () => {
   if (detail.open) return;
+  releaseDetailPhoto();
   selected = null;
   render();
   updateBackButton();
@@ -1119,5 +1319,11 @@ if (!incoming) incomingPayload = payloads.find((payload) => payload?.startsWith(
 if (incoming?.shared) shared = incoming;
 if (incoming) openPlace(incoming); else render();
 loadCloud();
+progressSync?.refresh();
 checkAccess();
-document.addEventListener('visibilitychange', () => { if (!document.hidden && !paymentBusy) checkAccess(); });
+window.addEventListener('online', () => progressSync?.refresh());
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return;
+  progressSync?.refresh();
+  if (!paymentBusy) checkAccess();
+});
