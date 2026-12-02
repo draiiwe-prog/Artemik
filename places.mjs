@@ -1,4 +1,4 @@
-import * as catalog from './catalog.mjs?v=3';
+import * as catalog from './catalog.mjs?v=4';
 const { records, kinds } = catalog;
 
 export const categories = {
@@ -66,16 +66,20 @@ const groupByFact = {
   'Luxury Watch': 'watch', 'Waink Noflusher': 'noflusher',
 };
 
-function placeFromRecord([id, kind, x, y, title, region, description, fact, sources]) {
+export function normalize(value = '') {
+  return value.trim().toLowerCase().replaceAll('ё', 'е').normalize('NFD').replace(/(\p{Script=Latin})\p{M}+/gu, '$1').normalize('NFC');
+}
+
+function placeFromRecord([id, kind, x, y, title, region, description, fact, hint]) {
   const facet = kind === 'vehicle' ? vehicleTypes[fact] || kind : kind;
   const type = types[facet];
   const category = type?.category || 'other';
   const byKind = kind === 'package' && /shipwreck/i.test(title) ? 'shipwreck' : Object.hasOwn(groupDetails, kind) ? kind : '';
   const collection = Object.hasOwn(groupByFact, fact) ? groupByFact[fact] : byKind;
-  const searchTitle = title.toLowerCase().replaceAll('ё', 'е');
-  const keywords = [searchTitle, region, description, fact, type?.label, type?.english, groupDetails[collection]?.[0], categories[category].keywords]
-    .join(' ').toLowerCase().replaceAll('ё', 'е');
-  return { id, facet, category, collection, x, y, title, region, description, fact, sources, keywords, searchTitle };
+  const searchTitle = normalize(title);
+  const localizedHint = typeof hint === 'string' ? hint : '';
+  const keywords = normalize([searchTitle, region, description, localizedHint, fact, type?.label, type?.english, groupDetails[collection]?.[0], categories[category].keywords].join(' '));
+  return { id, facet, category, collection, x, y, title, region, description, fact, hint: localizedHint, keywords, searchTitle };
 }
 export const places = records.map(placeFromRecord);
 export const placesById = new Map(places.map((place) => [place.id, place]));

@@ -6,10 +6,10 @@
   <meta name="theme-color" content="#131d23">
   <meta name="description" content="Интерактивная карта Леониды в GTA 6. Ищите машины, сейфы, оружие и коллекционные карточки.">
   <title>Карта GTA 6 | Леонида</title>
-  <link rel="stylesheet" href="./style.css?v=3">
+  <link rel="stylesheet" href="./style.css?v=4">
   <script defer src="https://telegram.org/js/telegram-web-app.js"></script>
-  <link rel="modulepreload" href="./catalog.mjs?v=3">
-  <script type="module" src="./app.mjs?v=3"></script>
+  <link rel="modulepreload" href="./catalog.mjs?v=4">
+  <script type="module" src="./app.mjs?v=4"></script>
 </head>
 <body>
   <header class="topbar">
@@ -52,7 +52,7 @@
     <aside class="panel drawer" id="panel" aria-label="Места и фильтры" hidden>
       <div class="drawer-heading"><h2 id="drawer-title">Поиск</h2><button id="close-drawer" class="dock-button" type="button" aria-label="Закрыть панель">×</button></div>
       <div id="filter-content" class="filter-content" hidden>
-        <div class="filter-tools"><button id="select-all" class="secondary" type="button">Все категории</button><label class="progress-filter"><input id="hide-found" type="checkbox"> Скрыть найденные</label></div>
+        <div class="filter-tools"><button id="select-all" class="secondary" type="button">Все категории</button><label class="progress-filter"><input id="hide-found" type="checkbox"> Скрыть найденные</label><label class="progress-filter"><input id="favorites-only" type="checkbox"> Только избранные</label></div>
         <div id="categories" class="categories" aria-label="Категории"></div>
       </div>
       <div id="search-content" class="search-content">

@@ -1,6 +1,6 @@
-import { categories, collections, markerColors, places, placesById, types, updatePaidCatalog } from './places.mjs?v=3';
-import { HEIGHT, WIDTH, MAP_SOURCE, terrainRenderer } from './map.mjs?v=3';
-import { paymentApi } from './payment-api.mjs?v=3';
+import { categories, collections, markerColors, normalize, places, placesById, types, updatePaidCatalog } from './places.mjs?v=4';
+import { HEIGHT, WIDTH, terrainRenderer } from './map.mjs?v=4';
+import { paymentApi } from './payment-api.mjs?v=4';
 import { botUsername } from './config.mjs';
 
 const byId = (id) => document.getElementById(id);
@@ -17,6 +17,7 @@ const art = byId('terrain-overview');
 const drawTerrain = terrainRenderer(art, byId('terrain-tiles'));
 const markerLayer = byId('markers');
 const search = byId('search');
+const favoritesOnly = byId('favorites-only');
 const detail = byId('detail');
 const noteDialog = byId('note-dialog');
 const noteForm = byId('note-form');
@@ -123,6 +124,10 @@ function isFound(place) {
   return entries.get('found_' + place.id) === true;
 }
 
+function isFavorite(place) {
+  return entries.get('favorite_' + place.id) === true;
+}
+
 function personalPlaces() {
   return [...entries.values()].filter((value) => value?.category === 'personal');
 }
@@ -178,15 +183,12 @@ function colorFor(place) {
   return markerColors[place.color] || categories[place.category].color;
 }
 
-function normalize(value = '') {
-  return value.trim().toLowerCase().replaceAll('ё', 'е');
-}
-
 function matches(place, words, hideFound) {
   if (!activeCategories.has(place.category)) return false;
   if (typeFilter && place.facet !== typeFilter) return false;
   if (collectionFilter && (!place.collection || (collectionFilter !== 'all' && place.collection !== collectionFilter))) return false;
   if (hideFound && isFound(place)) return false;
+  if (favoritesOnly.checked && !isFavorite(place)) return false;
   if (!words.length) return true;
   const text = place.keywords ?? normalize([place.title, place.region, place.description].join(' '));
   return words.every((word) => text.includes(word));
@@ -247,6 +249,14 @@ for (const [id, info] of Object.entries(categories)) {
   }
 }
 
+byId('suggestions').append(button('chip', '★ Избранные', () => {
+  search.value = '';
+  favoritesOnly.checked = true;
+  setCategories(Object.keys(categories));
+  search.blur();
+  showDrawer('search');
+}));
+
 byId('select-all').addEventListener('click', () => setCategories(activeCategories.size === categoryButtons.size ? [] : Object.keys(categories)));
 
 const typeSelect = byId('type-filter');
@@ -300,6 +310,7 @@ function showCollection(id) {
   if (!paidAccess) return;
   plusDialog.close();
   search.value = '';
+  favoritesOnly.checked = false;
   activeCategories = new Set(Object.keys(categories));
   collectionFilter = id;
   typeFilter = '';
@@ -424,7 +435,7 @@ function render() {
   }
   byId('select-all').textContent = activeCategories.size === categoryButtons.size ? 'Снять все' : 'Отметить все';
   const hideFound = byId('hide-found').checked;
-  const narrowed = Boolean(words.length || typeFilter || collectionFilter || activeCategories.size !== categoryButtons.size || hideFound || clusterOnly);
+  const narrowed = Boolean(words.length || typeFilter || collectionFilter || activeCategories.size !== categoryButtons.size || hideFound || favoritesOnly.checked || clusterOnly);
   if (!narrowed) {
     visible = all;
   } else {
@@ -444,7 +455,7 @@ function render() {
   byId('selection-bar').hidden = !narrowed;
   const singleCategory = activeCategories.size === 1 ? categories[activeCategories.values().next().value].label : 'Подборка';
   const collectionLabel = collectionFilter === 'all' ? 'Карта+' : collections.get(collectionFilter)?.label;
-  const listLabel = words.length ? `«${search.value.trim()}»` : typeFilter ? types[typeFilter].label : collectionLabel || singleCategory;
+  const listLabel = words.length ? `«${search.value.trim()}»` : typeFilter ? types[typeFilter].label : collectionLabel || (favoritesOnly.checked ? 'Избранные' : singleCategory);
   byId('selection-label').textContent = `${listLabel} · ${listed.length}`;
   byId('suggestions').hidden = narrowed;
   byId('show-on-map').disabled = !listed.length;
@@ -456,7 +467,9 @@ function render() {
   if (clusterOnly) items.append(button('secondary clear-cluster', 'Показать все результаты', resetResults));
 
   if (!visible.length) {
-    const text = singleCategory === categories.personal.label && !search.value ? 'Ваши метки появятся здесь. Нажмите «+», чтобы добавить первую.' : 'Места не найдены. Попробуйте изменить поиск или фильтры.';
+    let text = 'Места не найдены. Попробуйте изменить поиск или фильтры.';
+    if (favoritesOnly.checked && !words.length) text = 'Точки из избранного появятся здесь. Добавить точку можно звёздочкой в её карточке.';
+    else if (singleCategory === categories.personal.label && !words.length) text = 'Ваши метки появятся здесь. Нажмите «+», чтобы добавить первую.';
     items.append(element('p', 'empty', text));
   }
 
@@ -486,7 +499,9 @@ function render() {
     const lines = element('span', 'result-text');
     const subtitle = [types[place.facet]?.label, place.region].filter(Boolean).join(' · ');
     lines.append(element('strong', '', place.title), element('small', '', subtitle || categories[place.category].label));
-    row.append(icon, lines, element('span', found ? 'arrow found-arrow' : 'arrow', found ? '✓' : '›'));
+    const indicator = element('span', found ? 'arrow found-arrow' : 'arrow', found ? '✓' : '›');
+    if (isFavorite(place)) indicator.prepend(element('span', 'favorite-indicator', '★ '));
+    row.append(icon, lines, indicator);
     items.append(row);
   }
   if (listed.length > resultLimit) {
@@ -811,10 +826,24 @@ function openPlace(place) {
 
 function placeSequence(place) {
   if (place.category === 'personal') return [place];
-  const narrowed = search.value.trim() || typeFilter || collectionFilter || activeCategories.size !== categoryButtons.size || clusterOnly;
+  if (favoritesOnly.checked && !isFavorite(place)) return [place];
+  const narrowed = search.value.trim() || typeFilter || collectionFilter || activeCategories.size !== categoryButtons.size || favoritesOnly.checked || clusterOnly;
   const context = clusterOnly ? visible.filter((entry) => clusterOnly.has(entry.id)) : visible;
   if (narrowed && context.some((entry) => entry.id === place.id)) return context;
   return places.filter((entry) => entry.facet === place.facet && (!byId('hide-found').checked || !isFound(entry) || entry.id === place.id));
+}
+
+function closestUnfound(place, sequence) {
+  let closest;
+  let distance = Infinity;
+  for (const candidate of sequence) {
+    if (candidate.id === place.id || candidate.facet !== place.facet || isFound(candidate)) continue;
+    const squared = (candidate.x - place.x) ** 2 + (candidate.y - place.y) ** 2;
+    if (squared >= distance) continue;
+    closest = candidate;
+    distance = squared;
+  }
+  return closest;
 }
 
 function openNote(place) {
@@ -838,6 +867,21 @@ function safeCode(place) {
   return `${place.description || ''} ${place.title}`.match(/\b(?:code|combination)\s*:?\s*(\d{4,8}|\d{1,2}[-– ]\d{1,2}[-– ]\d{1,2})(?!\d)/i)?.[1] || '';
 }
 
+function appendPointGuide(body, place) {
+  const guide = element('section', 'point-guide');
+  const safe = place.category === 'safe';
+  const code = safeCode(place);
+  const noCode = safe && /\bno code (?:is )?(?:needed|required)\b/i.test(place.description || '');
+  guide.append(element('h3', '', 'Где искать'));
+  if (code) guide.append(element('span', 'detail-fact', 'Код сейфа · ' + code));
+  else if (noCode) guide.append(element('span', 'detail-fact', 'Код не нужен'));
+  const information = place.hint || place.description;
+  const codeOnly = /^\s*(?:(?:safe\s+)?code\s*:\s*[\d –-]+|no code (?:is )?(?:needed|required))\.?\s*$/i.test(information);
+  if (information && !codeOnly) guide.append(element('p', 'description', information));
+  else guide.append(element('p', 'description', 'Место отмечено на схеме. Дополнительной подсказки для этой точки пока нет.'));
+  body.append(guide);
+}
+
 function renderDetail(place) {
   const body = element('div', 'dialog-content');
   const close = button('close', '×', () => detail.close());
@@ -846,23 +890,32 @@ function renderDetail(place) {
   const title = element('h2', '', place.title);
   title.id = 'detail-title';
   const preview = element('canvas', 'detail-map');
-  preview.setAttribute('aria-hidden', 'true');
-  body.append(close, label, title, element('p', 'detail-region', place.region), preview);
-  const code = safeCode(place);
-  if (code) body.append(element('span', 'detail-fact', 'Код сейфа · ' + code));
-  else if (place.fact && !types[place.facet]) body.append(element('span', 'detail-fact', place.fact));
-  if (place.description) body.append(element('p', 'description', place.description));
+  preview.setAttribute('role', 'img');
+  preview.setAttribute('aria-label', 'Схема местности с отмеченной точкой');
+  body.append(close, label, title);
+  if (place.region) body.append(element('p', 'detail-region', place.region));
+  body.append(preview);
   if (place.category !== 'personal') {
-    const link = element('a', 'source-link', 'Открыть точку в источнике ↗');
-    const source = new URL(MAP_SOURCE);
-    source.searchParams.set('id', place.id);
-    link.href = source.href;
-    link.target = '_blank';
-    link.rel = 'noopener';
-    body.append(link);
+    const favorite = button('secondary point-favorite', null, () => {
+      saveEntry('favorite_' + place.id, !isFavorite(place));
+      updateFavorite();
+      render();
+    });
+    function updateFavorite() {
+      const saved = isFavorite(place);
+      favorite.textContent = saved ? '★' : '☆';
+      favorite.title = saved ? 'Убрать из избранного' : 'В избранное';
+      favorite.setAttribute('aria-label', favorite.title);
+      favorite.setAttribute('aria-pressed', saved);
+    }
+    updateFavorite();
+    body.append(favorite);
+    appendPointGuide(body, place);
     const note = entries.get('note_' + place.id);
     if (note) body.append(element('p', 'saved-note', note));
     body.append(button('note-button', note ? 'Изменить личную заметку' : '+ Личная заметка', () => openNote(place)));
+  } else if (place.description) {
+    body.append(element('p', 'description', place.description));
   }
   const actions = element('div', 'actions');
   if (place.category !== 'personal') {
@@ -895,6 +948,8 @@ function renderDetail(place) {
   }
   body.append(actions);
   const sequence = placeSequence(place);
+  const nearby = closestUnfound(place, sequence);
+  if (nearby) body.append(button('secondary nearby-button', 'Ближайшая ненайденная точка', () => openPlace(nearby)));
   const index = sequence.findIndex((entry) => entry.id === place.id);
   if (index >= 0 && sequence.length > 1) {
     const nav = element('div', 'place-navigation');
@@ -987,6 +1042,7 @@ byId('zoom-in').addEventListener('click', () => zoom(1.3));
 byId('zoom-out').addEventListener('click', () => zoom(1 / 1.3));
 byId('map-home').addEventListener('click', () => center(null));
 byId('hide-found').addEventListener('change', resetResults);
+favoritesOnly.addEventListener('change', resetResults);
 search.addEventListener('input', () => {
   clearTimeout(searchTimer);
   searchTimer = setTimeout(resetResults, 65);
@@ -1008,6 +1064,7 @@ search.addEventListener('keydown', (event) => {
 function clearSelection() {
   search.value = '';
   byId('hide-found').checked = false;
+  favoritesOnly.checked = false;
   setCategories(Object.keys(categories));
 }
 byId('show-on-map').addEventListener('click', showSelection);
